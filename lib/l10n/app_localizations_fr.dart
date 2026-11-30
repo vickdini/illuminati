@@ -833,4 +833,8 @@ class L10nFr extends L10n {
 
   @override
   String get updateDownload => 'Télécharger';
+
+  @override
+  String get errGutenbergDown =>
+      'Project Gutenberg est en maintenance, réessayez plus tard';
 }

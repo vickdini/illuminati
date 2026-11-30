@@ -241,5 +241,6 @@
   "updateReady": "Illuminati {version} est prêt. Il sera installé à la fermeture de l’application.",
   "updateReadyRestart": "Redémarrer",
   "updateAvailable": "Illuminati {version} est disponible.",
-  "updateDownload": "Télécharger"
+  "updateDownload": "Télécharger",
+  "errGutenbergDown": "Project Gutenberg est en maintenance, réessayez plus tard"
 }

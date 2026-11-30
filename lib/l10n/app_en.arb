@@ -279,5 +279,6 @@
   "updateReadyRestart": "Restart now",
   "updateAvailable": "Illuminati {version} is available.",
   "@updateAvailable": {"placeholders": {"version": {"type": "String"}}},
-  "updateDownload": "Download"
+  "updateDownload": "Download",
+  "errGutenbergDown": "Project Gutenberg is down for maintenance, try again later"
 }

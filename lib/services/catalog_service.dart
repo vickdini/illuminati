@@ -34,10 +34,54 @@ class CatalogService {
       '$site/cache/epub/$id/pg$id.cover.medium.jpg';
   static String epubUrlFor(int id) => '$site/ebooks/$id.epub3.images';
 
+  /// Official mirrors that copy Gutenberg's generated files (EPUBs, covers,
+  /// the catalog CSV and per-book RDF metadata), best first. They don't run
+  /// the search, so while gutenberg.org is down the app lists books from its
+  /// offline catalog (TitleIndex) and downloads files from here.
+  static const mirrors = [
+    'https://gutenberg.pglaf.org',
+    'https://mirror.csclub.uwaterloo.ca/gutenberg',
+  ];
+
+  /// [url] followed by the same file on each mirror, for gutenberg.org files
+  /// the mirrors carry; any other URL alone.
+  static List<String> withMirrors(String url) {
+    final uri = Uri.tryParse(url);
+    final path = uri == null || uri.host != Uri.parse(site).host
+        ? null
+        : mirrorPath(uri.path);
+    return [
+      url,
+      if (path != null)
+        for (final m in mirrors) '$m$path',
+    ];
+  }
+
+  /// Where a gutenberg.org file lives on a mirror: `/cache/epub/…` files
+  /// keep their path; `/ebooks/84.epub3.images` and friends are the
+  /// `/cache/epub/84/pg84-images-3.epub` files they redirect to.
+  static String? mirrorPath(String path) {
+    if (path.startsWith('/cache/epub/')) return path;
+    final m = RegExp(
+      r'^/ebooks/(\d+)\.(epub3\.images|epub\.images|epub\.noimages)$',
+    ).firstMatch(path);
+    if (m == null) return null;
+    final id = m[1];
+    return switch (m[2]) {
+      'epub3.images' => '/cache/epub/$id/pg$id-images-3.epub',
+      'epub.images' => '/cache/epub/$id/pg$id-images.epub',
+      _ => '/cache/epub/$id/pg$id.epub',
+    };
+  }
+
   Future<XmlDocument> _getXml(Uri uri) async {
     final res = await _client
         .get(uri, headers: {'User-Agent': userAgent})
         .timeout(const Duration(seconds: 30));
+    if (res.statusCode >= 500) {
+      // Gutenberg answers 503 "Temporarily Down for Maintenance".
+      throw CatalogException(ErrorCode.gutenbergDown, status: res.statusCode);
+    }
     if (res.statusCode != 200) {
       throw CatalogException(ErrorCode.catalogHttp, status: res.statusCode);
     }
@@ -106,7 +150,13 @@ class CatalogService {
   /// Fetches the full record for one book: summary, subjects, language,
   /// download count and the best EPUB link.
   Future<Book> details(Book book) async {
-    final feed = await _getXml(Uri.parse('$site/ebooks/${book.id}.opds'));
+    final XmlDocument feed;
+    try {
+      feed = await _getXml(Uri.parse('$site/ebooks/${book.id}.opds'));
+    } on CatalogException catch (e) {
+      if (e.code != ErrorCode.gutenbergDown) rethrow;
+      return _detailsFromMirror(book);
+    }
     final entry = feed.findAllElements('entry').firstOrNull;
     if (entry == null) return book;
 
@@ -177,6 +227,74 @@ class CatalogService {
       subjects: subjects,
       languages: languages,
       downloadCount: downloads,
+    );
+  }
+
+  /// While gutenberg.org is down: the book's RDF record from a mirror.
+  Future<Book> _detailsFromMirror(Book book) async {
+    final path = '/cache/epub/${book.id}/pg${book.id}.rdf';
+    for (final mirror in mirrors) {
+      try {
+        final res = await _client
+            .get(Uri.parse('$mirror$path'), headers: {'User-Agent': userAgent})
+            .timeout(const Duration(seconds: 60));
+        if (res.statusCode == 200) {
+          return detailsFromRdf(
+            book,
+            utf8.decode(res.bodyBytes, allowMalformed: true),
+          );
+        }
+      } catch (_) {
+        // Try the next mirror.
+      }
+    }
+    throw const CatalogException(ErrorCode.gutenbergDown);
+  }
+
+  /// Fills in [book] from a Gutenberg RDF record (`pg84.rdf`): summary,
+  /// subjects, languages, authors and download count. The EPUB link stays
+  /// the standard one, which downloads fall back to the mirrors for.
+  static Book detailsFromRdf(Book book, String rdf) {
+    final doc = XmlDocument.parse(rdf);
+    String? text(XmlElement? e) {
+      final t = e?.innerText.replaceAll(RegExp(r'\s+'), ' ').trim();
+      return t == null || t.isEmpty ? null : t;
+    }
+
+    final summary = text(
+      doc.findAllElements('marc520', namespace: '*').firstOrNull,
+    )?.replaceAll('(This is an automatically generated summary.)', '').trim();
+    final downloads = int.tryParse(
+      text(doc.findAllElements('downloads', namespace: '*').firstOrNull) ?? '',
+    );
+    // Subjects are LCSH headings; LCC classes (e.g. "PR") are skipped.
+    final subjects = [
+      for (final s in doc.findAllElements('subject', namespace: '*'))
+        if (s
+            .findAllElements('memberOf', namespace: '*')
+            .any((m) => m.attributes.any((a) => a.value.endsWith('LCSH'))))
+          ?text(s.findAllElements('value', namespace: '*').firstOrNull),
+    ];
+    final languages = [
+      for (final l in doc.findAllElements('language', namespace: '*'))
+        ?text(l.findAllElements('value', namespace: '*').firstOrNull),
+    ];
+    final authors = [
+      for (final c in doc.findAllElements('creator', namespace: '*'))
+        for (final n in c.findAllElements('name', namespace: '*'))
+          Book.prettyName(n.innerText.trim()),
+    ].where((n) => n.isNotEmpty).toList();
+
+    return Book(
+      id: book.id,
+      title: book.title,
+      authors: authors.isEmpty ? book.authors : authors,
+      coverUrl: book.coverUrl,
+      epubUrl: book.epubUrl,
+      summary: summary ?? book.summary,
+      subjects: subjects,
+      languages: languages.isEmpty ? book.languages : languages,
+      downloadCount: downloads ?? book.downloadCount,
     );
   }
 

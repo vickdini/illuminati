@@ -26,6 +26,7 @@ String errorText(L10n t, Object error) {
     final host = error.host ?? '';
     return switch (error.code) {
       ErrorCode.catalogHttp => t.errCatalogHttp(status),
+      ErrorCode.gutenbergDown => t.errGutenbergDown,
       ErrorCode.searchFailed => t.errSearchFailed,
       ErrorCode.noOtherEdition => t.errNoOtherEdition,
       ErrorCode.noEpub => t.errNoEpub,

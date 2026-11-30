@@ -312,26 +312,7 @@ class LibraryService extends ChangeNotifier {
       if (url == null) {
         throw const CatalogException(ErrorCode.noEpub);
       }
-      final req = http.Request('GET', Uri.parse(url))
-        ..headers['User-Agent'] = CatalogService.userAgent;
-      // Generous: Wikisource EPUBs are built on demand before the first byte.
-      final http.StreamedResponse res;
-      try {
-        res = await client.send(req).timeout(const Duration(seconds: 150));
-      } on TimeoutException {
-        throw CatalogException(
-          book.source == 'wikisource'
-              ? ErrorCode.wikisourceTooLong
-              : ErrorCode.downloadTimeout,
-        );
-      }
-      if (res.statusCode != 200) {
-        // WS Export gives up on very long works (e.g. multi-volume novels).
-        if (book.source == 'wikisource' && res.statusCode >= 500) {
-          throw const CatalogException(ErrorCode.wikisourceTooLong);
-        }
-        throw CatalogException(ErrorCode.downloadHttp, status: res.statusCode);
-      }
+      final res = await _requestBook(client, book, url);
       final total = res.contentLength;
       var received = 0;
       final sink = partFile.openWrite();
@@ -357,12 +338,7 @@ class LibraryService extends ChangeNotifier {
       String? coverPath;
       if (book.coverUrl != null) {
         try {
-          final c = await client
-              .get(
-                Uri.parse(book.coverUrl!),
-                headers: {'User-Agent': CatalogService.userAgent},
-              )
-              .timeout(const Duration(seconds: 30));
+          final c = await _getCover(client, book.coverUrl!);
           if (c.statusCode == 200) {
             final f = File(p.join(_root.path, 'covers', '${book.id}.jpg'));
             await f.writeAsBytes(c.bodyBytes);
@@ -397,6 +373,77 @@ class LibraryService extends ChangeNotifier {
       downloads.remove(book.id);
       notifyListeners();
     }
+  }
+
+  /// Starts downloading [url]. A gutenberg.org file comes from the official
+  /// mirrors when gutenberg.org itself fails (server error, timeout or no
+  /// connection), e.g. while it's down for maintenance.
+  Future<http.StreamedResponse> _requestBook(
+    http.Client client,
+    Book book,
+    String url,
+  ) async {
+    final urls = CatalogService.withMirrors(url);
+    var gutenbergDown = false; // gutenberg.org answered with a server error
+    for (var i = 0; i < urls.length; i++) {
+      final last = i == urls.length - 1;
+      final req = http.Request('GET', Uri.parse(urls[i]))
+        ..headers['User-Agent'] = CatalogService.userAgent;
+      final http.StreamedResponse res;
+      try {
+        // Generous: Wikisource EPUBs are built on demand before the first
+        // byte, and the mirrors are slow while gutenberg.org is down.
+        res = await client.send(req).timeout(const Duration(seconds: 150));
+      } on TimeoutException {
+        if (!last) continue;
+        throw CatalogException(
+          gutenbergDown
+              ? ErrorCode.gutenbergDown
+              : book.source == 'wikisource'
+              ? ErrorCode.wikisourceTooLong
+              : ErrorCode.downloadTimeout,
+        );
+      } catch (_) {
+        if (!last) continue;
+        if (gutenbergDown) {
+          throw const CatalogException(ErrorCode.gutenbergDown);
+        }
+        rethrow;
+      }
+      if (res.statusCode == 200) return res;
+      unawaited(res.stream.drain<void>().catchError((_) {}));
+      if (i == 0 && res.statusCode >= 500) gutenbergDown = true;
+      // Mirrors stand in only when gutenberg.org failed on its side, not
+      // when it says the file doesn't exist.
+      if (!last && (i > 0 || res.statusCode >= 500)) continue;
+      if (gutenbergDown) throw const CatalogException(ErrorCode.gutenbergDown);
+      // WS Export gives up on very long works (e.g. multi-volume novels).
+      if (book.source == 'wikisource' && res.statusCode >= 500) {
+        throw const CatalogException(ErrorCode.wikisourceTooLong);
+      }
+      throw CatalogException(ErrorCode.downloadHttp, status: res.statusCode);
+    }
+    throw const CatalogException(ErrorCode.downloadTimeout); // unreachable
+  }
+
+  /// The cover image, from a Gutenberg mirror if gutenberg.org fails.
+  Future<http.Response> _getCover(http.Client client, String url) async {
+    final urls = CatalogService.withMirrors(url);
+    late http.Response res;
+    for (var i = 0; i < urls.length; i++) {
+      try {
+        res = await client
+            .get(
+              Uri.parse(urls[i]),
+              headers: {'User-Agent': CatalogService.userAgent},
+            )
+            .timeout(Duration(seconds: i == 0 ? 30 : 60));
+        if (res.statusCode == 200 || i == urls.length - 1) return res;
+      } catch (_) {
+        if (i == urls.length - 1) rethrow;
+      }
+    }
+    return res;
   }
 
   /// Deletes the downloaded file to free space; the book stays in the

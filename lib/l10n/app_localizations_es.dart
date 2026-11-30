@@ -831,4 +831,8 @@ class L10nEs extends L10n {
 
   @override
   String get updateDownload => 'Descargar';
+
+  @override
+  String get errGutenbergDown =>
+      'Project Gutenberg está en mantenimiento, inténtalo más tarde';
 }

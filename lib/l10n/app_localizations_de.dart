@@ -836,4 +836,8 @@ class L10nDe extends L10n {
 
   @override
   String get updateDownload => 'Herunterladen';
+
+  @override
+  String get errGutenbergDown =>
+      'Project Gutenberg wird gerade gewartet, versuch es später erneut';
 }

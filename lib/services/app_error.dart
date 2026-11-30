@@ -2,6 +2,10 @@
 /// reader's language (see `lib/l10n/l10n_helpers.dart`).
 enum ErrorCode {
   catalogHttp,
+
+  /// gutenberg.org answered with a server error (503 "Temporarily Down for
+  /// Maintenance") and the mirrors couldn't stand in.
+  gutenbergDown,
   searchFailed,
   noOtherEdition,
   noEpub,

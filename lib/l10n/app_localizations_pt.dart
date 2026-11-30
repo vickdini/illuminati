@@ -831,4 +831,8 @@ class L10nPt extends L10n {
 
   @override
   String get updateDownload => 'Baixar';
+
+  @override
+  String get errGutenbergDown =>
+      'O Project Gutenberg está em manutenção, tente novamente mais tarde';
 }

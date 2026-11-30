@@ -101,16 +101,31 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final language = services.settings.catalogLanguage;
       final subject = _categories[_category].$2;
-      final CatalogPage page;
+      CatalogPage page;
+      final next = more ? _nextUrl : null;
       if (!more && _query.isNotEmpty) {
         page = await _search(services, _query, language, subject);
-      } else {
-        page = await services.catalog.fetch(
-          pageUrl: more ? _nextUrl : null,
-          search: _query,
-          subject: subject,
-          language: language,
+      } else if (next != null && next.startsWith(_offlinePage)) {
+        page = await _browseOffline(
+          services,
+          language,
+          subject,
+          int.parse(next.substring(_offlinePage.length)),
         );
+      } else {
+        try {
+          page = await services.catalog.fetch(
+            pageUrl: next,
+            search: _query,
+            subject: subject,
+            language: language,
+          );
+        } on CatalogException catch (e) {
+          // gutenberg.org is down: list books from the offline catalog,
+          // which is kept up to date from the mirrors.
+          if (e.code != ErrorCode.gutenbergDown) rethrow;
+          page = await _browseOffline(services, language, subject, 0);
+        }
       }
       if (!mounted || id != _requestId) return;
       setState(() {
@@ -120,14 +135,45 @@ class _HomeScreenState extends State<HomeScreen> {
       });
     } catch (e) {
       if (!mounted || id != _requestId) return;
+      final t = L10n.of(context);
       setState(
-        () => _error = e is TimeoutException
-            ? L10n.of(context).catalogTimeout
-            : L10n.of(context).catalogOffline,
+        () => _error = switch (e) {
+          TimeoutException() => t.catalogTimeout,
+          AppException(code: ErrorCode.gutenbergDown) => t.errGutenbergDown,
+          _ => t.catalogOffline,
+        },
       );
     } finally {
       if (mounted && id == _requestId) setState(() => _loading = false);
     }
+  }
+
+  /// `nextUrl` of a page listed from the offline catalog, followed by the
+  /// offset of the next page.
+  static const _offlinePage = 'offline-catalog:';
+
+  /// A page of Gutenberg books from the offline catalog, while gutenberg.org
+  /// is down. Without the catalog either, the reader is told Gutenberg is
+  /// down for maintenance.
+  Future<CatalogPage> _browseOffline(
+    AppServices services,
+    String language,
+    String subject,
+    int offset,
+  ) async {
+    await services.titleIndex.load().timeout(
+      const Duration(seconds: 20),
+      onTimeout: () => null,
+    );
+    final (books, next) = services.titleIndex.browse(
+      language: language,
+      subject: subject,
+      offset: offset,
+    );
+    if (books.isEmpty && offset == 0) {
+      throw const CatalogException(ErrorCode.gutenbergDown);
+    }
+    return CatalogPage(books, next == null ? null : '$_offlinePage$next');
   }
 
   /// Combines Gutenberg's server search (whole words, ranked by popularity)
@@ -140,9 +186,17 @@ class _HomeScreenState extends State<HomeScreen> {
     String language,
     String subject,
   ) async {
+    var gutenbergDown = false;
     final serverFuture = services.catalog
         .fetch(search: query, subject: subject, language: language)
-        .then<CatalogPage?>((p) => p, onError: (_) => null);
+        .then<CatalogPage?>(
+          (p) => p,
+          onError: (Object e) {
+            gutenbergDown =
+                e is AppException && e.code == ErrorCode.gutenbergDown;
+            return null;
+          },
+        );
     await services.titleIndex.load().timeout(
       const Duration(seconds: 20),
       onTimeout: () => null,
@@ -154,7 +208,11 @@ class _HomeScreenState extends State<HomeScreen> {
       subject: subject,
     );
     if (server == null && local.isEmpty) {
-      throw const CatalogException(ErrorCode.searchFailed);
+      throw CatalogException(
+        gutenbergDown && !services.titleIndex.ready
+            ? ErrorCode.gutenbergDown
+            : ErrorCode.searchFailed,
+      );
     }
 
     final words = fold(query).split(RegExp(r'\s+')).where((w) => w.isNotEmpty);

@@ -1478,6 +1478,12 @@ abstract class L10n {
   /// In en, this message translates to:
   /// **'Download'**
   String get updateDownload;
+
+  /// No description provided for @errGutenbergDown.
+  ///
+  /// In en, this message translates to:
+  /// **'Project Gutenberg is down for maintenance, try again later'**
+  String get errGutenbergDown;
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

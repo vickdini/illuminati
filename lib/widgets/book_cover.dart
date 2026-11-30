@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../models/book.dart';
+import '../services/catalog_service.dart';
 
 /// A book cover: the local file if downloaded, otherwise the catalog image,
 /// otherwise a generated placeholder showing the title.
@@ -30,20 +31,30 @@ class BookCover extends StatelessWidget {
         errorBuilder: (_, __, ___) => _Placeholder(book: book),
       );
     } else if (book.coverUrl != null) {
-      image = Image.network(
-        book.coverUrl!,
-        fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => _Placeholder(book: book),
-        loadingBuilder: (context, child, progress) => progress == null
-            ? child
-            : Container(
-                color: Theme.of(context).colorScheme.surfaceContainerHighest,
-              ),
-      );
+      // gutenberg.org covers fall back to its mirrors (e.g. during
+      // maintenance), then to the placeholder.
+      image = _network(CatalogService.withMirrors(book.coverUrl!), 0);
     } else {
       image = _Placeholder(book: book);
     }
 
+    return _framed(image);
+  }
+
+  /// The image at [urls]\[[i]], or the next URL if it fails to load.
+  Widget _network(List<String> urls, int i) => Image.network(
+    urls[i],
+    fit: BoxFit.cover,
+    errorBuilder: (_, _, _) =>
+        i + 1 < urls.length ? _network(urls, i + 1) : _Placeholder(book: book),
+    loadingBuilder: (context, child, progress) => progress == null
+        ? child
+        : Container(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          ),
+  );
+
+  Widget _framed(Widget image) {
     return SizedBox(
       width: width,
       height: height,

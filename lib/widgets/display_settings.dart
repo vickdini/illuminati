@@ -172,7 +172,10 @@ class _DisplaySettings extends StatelessWidget {
                     f.label,
                     maxLines: 1,
                     softWrap: false,
-                    style: TextStyle(fontFamily: f.families.first, fontSize: 14),
+                    style: TextStyle(
+                      fontFamily: f.families.first,
+                      fontSize: 14,
+                    ),
                   ),
                 ),
               ),

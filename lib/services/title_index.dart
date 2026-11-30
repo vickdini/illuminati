@@ -79,20 +79,27 @@ class TitleIndex {
           !exists ||
           DateTime.now().difference(await file.lastModified()) > maxAge;
       if (stale) {
-        try {
-          final res = await http
-              .get(
-                Uri.parse(catalogUrl),
-                headers: {'User-Agent': CatalogService.userAgent},
-              )
-              .timeout(const Duration(seconds: 90));
-          if (res.statusCode == 200 && res.bodyBytes.length > 100000) {
-            final tmp = File('${file.path}.tmp');
-            await tmp.writeAsBytes(res.bodyBytes);
-            await tmp.rename(file.path);
+        // gutenberg.org first, then the mirrors, which can be very slow while
+        // the main site is down (hence the long wait; this runs in the
+        // background and an older copy is used meanwhile).
+        final urls = CatalogService.withMirrors(catalogUrl);
+        for (var i = 0; i < urls.length; i++) {
+          try {
+            final res = await http
+                .get(
+                  Uri.parse(urls[i]),
+                  headers: {'User-Agent': CatalogService.userAgent},
+                )
+                .timeout(Duration(minutes: i == 0 ? 2 : 20));
+            if (res.statusCode == 200 && res.bodyBytes.length > 100000) {
+              final tmp = File('${file.path}.tmp');
+              await tmp.writeAsBytes(res.bodyBytes);
+              await tmp.rename(file.path);
+              break;
+            }
+          } catch (e) {
+            debugPrint('Catalog index download from ${urls[i]} failed: $e');
           }
-        } catch (e) {
-          debugPrint('Catalog index download failed: $e');
         }
       }
       if (!await file.exists()) return null;
@@ -158,6 +165,34 @@ class TitleIndex {
     // Lower ebook numbers are generally the older, better-known classics.
     scored.sort((a, b) => a.$1 != b.$1 ? a.$1 - b.$1 : a.$2.id - b.$2.id);
     return [for (final s in scored.take(limit)) s.$2.toBook()];
+  }
+
+  /// A page of the catalog, for browsing while gutenberg.org is down: books
+  /// in [language] whose subjects or bookshelves contain [subject], lowest
+  /// ebook numbers (generally the best-known classics) first. Returns the
+  /// books and the offset of the next page, or null at the end.
+  (List<Book>, int?) browse({
+    String? language,
+    String? subject,
+    int offset = 0,
+    int limit = 60,
+  }) {
+    final entries = _entries;
+    if (entries == null) return (const [], null);
+    final subjectWords = fold(
+      subject ?? '',
+    ).split(' ').where((w) => w.isNotEmpty).toList();
+    final matches = [
+      for (final e in entries)
+        if ((language == null ||
+                language.isEmpty ||
+                e.languages.contains(language)) &&
+            subjectWords.every(e.subjectKey.contains))
+          e,
+    ]..sort((a, b) => a.id - b.id);
+    final page = matches.skip(offset).take(limit).map((e) => e.toBook());
+    final next = offset + limit < matches.length ? offset + limit : null;
+    return (page.toList(), next);
   }
 
   static bool _wordStart(String text, String q) {
